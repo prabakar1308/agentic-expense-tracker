@@ -114,6 +114,7 @@ export default function ExpensesPage() {
                                     <option value="SHOPPING">Shopping</option>
                                     <option value="ENTERTAINMENT">Entertainment</option>
                                     <option value="HEALTH">Health</option>
+                                    <option value="SPORTS">Sports</option>
                                     <option value="OTHER">Other</option>
                                 </select>
                             </div>

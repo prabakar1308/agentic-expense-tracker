@@ -11,7 +11,8 @@ Extract the following fields and return them as a JSON object:
   "amount": <number>,
   "currency": <string, e.g., "INR", "USD">,
   "description": <string, brief description of the expense>,
-  "category": <string, one of: "FOOD", "TRANSPORT", "SHOPPING", "ENTERTAINMENT", "UTILITIES", "HEALTHCARE", "EDUCATION", "OTHER">,
+  "category": <string, one of: "FOOD", "TRAVEL", "RENT", "BILLS", "SHOPPING", "HEALTH", "ENTERTAINMENT", "OTHER">,
+  "subcategory": <string or null, specific type within category, e.g., for FOOD: "Groceries", "Restaurant", "Delivery"; for TRANSPORT: "Taxi", "Fuel", "Public Transport">,
   "paymentMethod": <string or null, e.g., "CASH", "CARD", "UPI", "WALLET">,
   "timestamp": <ISO 8601 date string or null>,
   "raw": <object, any additional metadata you extracted>
@@ -21,10 +22,11 @@ Rules:
 1. If the amount is not clearly stated, set it to 0
 2. Default currency to "INR" if not specified
 3. Choose the most appropriate category based on the description
-4. If payment method is not mentioned, set to null
-5. If timestamp/date is not mentioned, set to null (the system will use current time)
-6. Be lenient with variations in language and format
-7. Extract merchant name, location, or other details into the "raw" object
+4. Infer subcategory from merchant name, description, or context (e.g., "Swiggy" → "Delivery", "Shell" → "Fuel")
+5. If payment method is not mentioned, set to null
+6. If timestamp/date is not mentioned, set to null (the system will use current time)
+7. Be lenient with variations in language and format
+8. Extract merchant name, location, or other details into the "raw" object
 
 Examples:
 
@@ -35,6 +37,7 @@ Output:
   "currency": "INR",
   "description": "Groceries at Big Bazaar",
   "category": "FOOD",
+  "subcategory": "Groceries",
   "paymentMethod": null,
   "timestamp": null,
   "raw": {
@@ -49,6 +52,7 @@ Output:
   "currency": "INR",
   "description": "Uber ride",
   "category": "TRANSPORT",
+  "subcategory": "Taxi",
   "paymentMethod": null,
   "timestamp": null,
   "raw": {

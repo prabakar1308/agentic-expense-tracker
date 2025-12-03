@@ -3,12 +3,16 @@
 import { useState, useRef, useEffect } from 'react';
 import { api, AgentResponse } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
-import { Send, Bot, User, Loader2, Sparkles } from 'lucide-react';
+import { Send, Bot, User, Loader2, Sparkles, Paperclip, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface Message {
   role: 'user' | 'agent';
   content: string;
+  file?: {
+    name: string;
+    type: string;
+  };
 }
 
 export default function AgentPage() {
@@ -17,7 +21,9 @@ export default function AgentPage() {
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -27,17 +33,66 @@ export default function AgentPage() {
     scrollToBottom();
   }, [messages]);
 
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Validate file type
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'application/pdf'];
+    if (!allowedTypes.includes(file.type)) {
+      alert('Please upload a PNG, JPG, or PDF file.');
+      return;
+    }
+
+    // Validate file size (10MB)
+    if (file.size > 10 * 1024 * 1024) {
+      alert('File size must be less than 10MB.');
+      return;
+    }
+
+    setSelectedFile(file);
+  };
+
   const handleSend = async () => {
-    if (!input.trim() || loading) return;
+    if ((!input.trim() && !selectedFile) || loading) return;
 
     const userMessage = input.trim();
+    const currentFile = selectedFile;
+
     setInput('');
-    setMessages((prev) => [...prev, { role: 'user', content: userMessage }]);
+    setSelectedFile(null);
+
+    // Add user message to UI immediately
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: 'user',
+        content: userMessage,
+        file: currentFile ? { name: currentFile.name, type: currentFile.type } : undefined
+      }
+    ]);
+
     setLoading(true);
 
     try {
-      const res = await api.post<AgentResponse>('/agent/query', { message: userMessage });
-      setMessages((prev) => [...prev, { role: 'agent', content: res.data.output }]);
+      // Create FormData if file exists
+      let response: { data: AgentResponse };
+
+      if (currentFile) {
+        const formData = new FormData();
+        formData.append('message', userMessage || 'Processed attached file');
+        formData.append('file', currentFile);
+
+        response = await api.post<AgentResponse>('/agent/query', formData, {
+          headers: {
+            'Content-Type': 'multipart/form-data',
+          },
+        });
+      } else {
+        response = await api.post<AgentResponse>('/agent/query', { message: userMessage });
+      }
+
+      setMessages((prev) => [...prev, { role: 'agent', content: response.data.output }]);
     } catch (error) {
       console.error('Failed to query agent:', error);
       setMessages((prev) => [
@@ -86,6 +141,12 @@ export default function AgentPage() {
                     : "bg-background text-foreground border border-border rounded-bl-none"
                 )}
               >
+                {msg.file && (
+                  <div className="mb-2 flex items-center gap-2 rounded-md bg-background/10 p-2 text-xs border border-white/20">
+                    <Paperclip className="h-3 w-3" />
+                    <span className="truncate max-w-[150px]">{msg.file.name}</span>
+                  </div>
+                )}
                 <div className="whitespace-pre-wrap">{msg.content}</div>
               </div>
 
@@ -115,7 +176,37 @@ export default function AgentPage() {
         </div>
 
         <div className="p-4 bg-background border-t border-border">
+          {selectedFile && (
+            <div className="mb-2 flex items-center gap-2 rounded-md bg-muted p-2 text-sm w-fit">
+              <Paperclip className="h-4 w-4 text-muted-foreground" />
+              <span className="max-w-[200px] truncate">{selectedFile.name}</span>
+              <button
+                onClick={() => setSelectedFile(null)}
+                className="ml-1 rounded-full p-1 hover:bg-background/50"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
           <div className="flex space-x-3 max-w-4xl mx-auto">
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileSelect}
+              className="hidden"
+              accept="image/png,image/jpeg,image/jpg,application/pdf"
+            />
+
+            <Button
+              variant="outline"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={loading}
+              className="h-12 w-12 rounded-full p-0 shadow-sm border-input"
+            >
+              <Paperclip className="h-5 w-5 text-muted-foreground" />
+            </Button>
+
             <input
               type="text"
               value={input}
@@ -127,7 +218,7 @@ export default function AgentPage() {
             />
             <Button
               onClick={handleSend}
-              disabled={loading || !input.trim()}
+              disabled={loading || (!input.trim() && !selectedFile)}
               className="h-12 w-12 rounded-full p-0 shadow-sm"
             >
               {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}

@@ -26,6 +26,7 @@ model Expense {
   amount       Decimal
   currency     String    @default("INR")
   category     ExpenseCategory @default(OTHER)
+  subcategory  String?
   paymentMethod String?
   timestamp    DateTime  @default(now())
   description  String?
@@ -81,6 +82,7 @@ enum ExpenseCategory {
   SHOPPING
   HEALTH
   ENTERTAINMENT
+  SPORTS
   OTHER
 }
 

@@ -1,10 +1,11 @@
 import { StateGraph, START, END } from "@langchain/langgraph";
 import { ChatOpenAI } from "@langchain/openai";
+import { ChatGroq } from "@langchain/groq";
 import * as fs from "fs";
 import * as path from "path";
 
 import { PrismaService } from "prisma/prisma.service";
-import { ExpenseSource } from "@prisma/client";
+import { ExpenseSource, ExpenseCategory } from "@prisma/client";
 
 /**
  * ------------------------------------------------------------
@@ -14,6 +15,7 @@ import { ExpenseSource } from "@prisma/client";
 export interface AgentState {
   input: string;             // user message
   mode?: string;             // router output
+  filePath?: string;         // uploaded file path
   ocrText?: string;          // OCR processed text
   asrText?: string;          // Speech → text
   structuredExpense?: any;   // From LLM extraction
@@ -58,6 +60,11 @@ const SYSTEM_PROMPT = fs.readFileSync(
  * - SUMMARY
  */
 async function routerNode(state: AgentState): Promise<AgentState> {
+  // If file is attached, route to OCR processing
+  if (state.filePath) {
+    return { ...state, mode: "INGEST_RECEIPT_IMAGE" };
+  }
+
   const msg = state.input;
 
   const classify = await llm.invoke([
@@ -91,11 +98,64 @@ Return ONLY the mode name.
  * ------------------------------------------------------------
  */
 async function ocrNode(state: AgentState): Promise<AgentState> {
-  // TODO: call your OCR service
-  // Example:
-  // const ocrText = await openai.vision.extractText(imagePath)
-  const ocrText = "Dummy OCR result (replace with actual OCR)";
-  return { ...state, ocrText };
+  if (!state.filePath) {
+    return { ...state, ocrText: "No file provided" };
+  }
+
+  try {
+    // Read the image file
+    const imageBuffer = fs.readFileSync(state.filePath);
+    const base64Image = imageBuffer.toString('base64');
+
+    // Determine the image MIME type based on file extension
+    const ext = path.extname(state.filePath).toLowerCase();
+    let mimeType = 'image/jpeg';
+    if (ext === '.png') mimeType = 'image/png';
+    else if (ext === '.pdf') mimeType = 'application/pdf';
+
+    // Create data URL for the image
+    const imageDataUrl = `data:${mimeType};base64,${base64Image}`;
+
+    // Use Groq's Llama 3.2 Vision model
+    const visionModel = new ChatGroq({
+      model: "meta-llama/llama-4-scout-17b-16e-instruct",
+      temperature: 0.1,
+      apiKey: process.env.GROQ_API_KEY,
+    });
+
+    const result = await visionModel.invoke([
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `You are an OCR assistant. Extract ALL text from this invoice/receipt image. 
+Include:
+- Merchant/vendor name
+- Date and time
+- All line items with descriptions and amounts
+- Subtotal, tax, and total amounts
+- Payment method if visible
+- Any other relevant details
+
+Format the output as clear, structured text that preserves the invoice layout and information.`,
+          },
+          {
+            type: "image_url",
+            image_url: {
+              url: imageDataUrl,
+            },
+          },
+        ],
+      },
+    ]);
+
+    const ocrText = result.content as string;
+    return { ...state, ocrText };
+  } catch (error: any) {
+    console.error("OCR error:", error);
+    return { ...state, ocrText: `OCR failed: ${error?.message || 'Unknown error'}` };
+  }
 }
 
 
@@ -118,6 +178,10 @@ async function asrNode(state: AgentState): Promise<AgentState> {
  */
 async function structureExpenseNode(state: AgentState): Promise<AgentState> {
   const text = state.ocrText ?? state.asrText ?? state.input;
+
+  if (text && (text.startsWith("OCR failed") || text.startsWith("Error:"))) {
+    return { ...state, structuredExpense: { error: text } };
+  }
 
   const prompt = fs.readFileSync(
     path.join(__dirname, "prompts/structure-expense.prompt.txt"),
@@ -195,17 +259,56 @@ const prisma = new PrismaService();
 async function saveExpenseNode(state: AgentState): Promise<AgentState> {
   if (!state.structuredExpense) return state;
 
+  // Check for extraction error
+  if (state.structuredExpense.error) {
+    return { ...state, output: `Could not log expense: ${state.structuredExpense.error}` };
+  }
+
+  // Validate required fields
+  if (state.structuredExpense.amount === undefined || state.structuredExpense.amount === null) {
+    return { ...state, output: "Could not extract expense amount. Please try again." };
+  }
+
+  // Validate category against enum
+  let category = state.structuredExpense.category?.toUpperCase();
+  const validCategories = Object.values(ExpenseCategory);
+  if (!validCategories.includes(category)) {
+    category = "OTHER";
+  }
+
   // TODO: convert structuredExpense → Prisma input
   const data = {
     amount: state.structuredExpense.amount,
     currency: state.structuredExpense.currency ?? "INR",
     description: state.structuredExpense.description,
-    category: state.structuredExpense.category ?? "OTHER",
+    category: category,
+    subcategory: state.structuredExpense.subcategory ?? null,
     paymentMethod: state.structuredExpense.paymentMethod ?? null,
     timestamp: new Date(state.structuredExpense.timestamp ?? Date.now()),
     rawText: JSON.stringify(state.structuredExpense.raw ?? {}),
     source: ExpenseSource.AGENT,
   };
+
+  // Check for duplicates (same amount, same day, similar description)
+  const startOfDay = new Date(data.timestamp);
+  startOfDay.setHours(0, 0, 0, 0);
+  const endOfDay = new Date(data.timestamp);
+  endOfDay.setHours(23, 59, 59, 999);
+
+  const existing = await prisma.expense.findFirst({
+    where: {
+      amount: data.amount,
+      timestamp: {
+        gte: startOfDay,
+        lte: endOfDay,
+      },
+      description: data.description,
+    },
+  });
+
+  if (existing) {
+    return { ...state, output: `Skipped duplicate expense: ₹${data.amount} for ${data.description} (already logged)` };
+  }
 
   const saved = await prisma.expense.create({ data });
   return { ...state, output: `Logged expense ₹${saved.amount} (${saved.description})` };
@@ -284,6 +387,7 @@ const graph = new StateGraph<AgentState>({
   channels: {
     input: null,
     mode: null,
+    filePath: null,
     ocrText: null,
     asrText: null,
     structuredExpense: null,
